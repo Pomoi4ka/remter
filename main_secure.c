@@ -10,7 +10,6 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
-#include <openssl/x509.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/rand.h>
@@ -320,9 +319,7 @@ int send_listener_handshake(struct bufio *bio, struct listener_handshake_data *d
     unsigned char *pubkey = NULL;
     int len, result = 0;
     char verify_token[32];
-    /* RAND_bytes((unsigned char *) verify_token, sizeof verify_token); */
-    memset(verify_token, 0, sizeof(verify_token));
-    strcpy(verify_token, "Test my shit");
+    RAND_bytes((unsigned char *) verify_token, sizeof verify_token);
 
     len = i2d_PublicKey(pkey, NULL);
     ok(len);
