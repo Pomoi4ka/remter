@@ -260,6 +260,7 @@ int sread(void *h, void *_buf, int buf_len)
     int n, outl;
 
     n = read(ss->fd, tbuf, MIN((int)sizeof(tbuf), buf_len));
+    if (n <= 0) return -1;
     EVP_DecryptUpdate(ss->dec, (unsigned char *) buf, &outl, (unsigned char *) tbuf, n);
     return outl;
 }
