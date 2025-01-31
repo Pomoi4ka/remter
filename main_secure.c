@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200112L
 #include <assert.h>
 #include <stdio.h>
@@ -9,10 +11,19 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <poll.h>
+
+#include <fcntl.h>
+#include <termios.h>
+#include <sys/ioctl.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/rand.h>
+
+#define ARRAY_LEN(x) (sizeof(x)/sizeof(x[0]))
 
 enum mode_type {
     MODE_LISTENER,
@@ -117,6 +128,22 @@ static int bio_fetch(struct bufio *bio)
     return 0;
 }
 
+int bio_read_not_full(struct bufio *bio, void *buf, int size)
+{
+    int pos = 0, n;
+    if (bio->rb_avail == 0) {
+        if (bio_fetch(bio) < 0) return -1;
+    }
+    n = MIN(size - pos, bio->rb_avail);
+    assert(n >= 0);
+    memcpy(&((char*)buf)[pos], &bio->readbuf[bio->rb_pos], n);
+    pos += n;
+    bio->rb_pos = (bio->rb_pos + n) % sizeof bio->readbuf;
+    bio->rb_avail -= n;
+
+    return pos;
+}
+
 int bio_read(struct bufio *bio, void *buf, int size)
 {
     int pos = 0;
@@ -134,7 +161,7 @@ int bio_read(struct bufio *bio, void *buf, int size)
         bio->rb_avail -= n;
     }
 
-    return 0;
+    return pos;
 }
 
 int bio_flush(struct bufio *bio)
@@ -218,6 +245,11 @@ void close_ssocket(void *handler)
     EVP_CIPHER_CTX_free(ss->enc);
     EVP_CIPHER_CTX_free(ss->dec);
     free(handler);
+}
+
+int sget_fd(void *h)
+{
+    return ((struct secure_socket *)h)->fd;
 }
 
 int sread(void *h, void *_buf, int buf_len)
@@ -461,13 +493,116 @@ int hoster_perform_handshake(struct bufio *bio)
     return result;
 }
 
+enum {
+    FD_MY_END,
+    FD_THEIR_END
+};
+
+int open_pterm(void)
+{
+    char *name;
+    int pt = getpt();
+    int pid;
+    grantpt(pt);
+    unlockpt(pt);
+    name = ptsname(pt);
+    pid = fork();
+    if (pid == 0) {
+        int opt = 1;
+        char *const argv[] = {NULL};
+        int pts = open(name, O_RDWR);
+        fcntl(pts, FD_CLOEXEC, &opt);
+        dup2(pts, 0);
+        dup2(pts, 1);
+        dup2(pts, 2);
+        execvp("bash", argv);
+    }
+    return pt;
+}
+
+int read_update(int pt, struct bufio *bio, int len)
+{
+    char buf[1024];
+    int n;
+    while (len) {
+        int off = 0;
+        ok(n = bio_read(bio, buf, MIN((int)sizeof(buf), len)));
+        len -= n;
+        while (off < n) {
+            off += write(pt, &buf[off], n - off);
+        }
+    }
+
+    return 0;
+ close:
+    return -1;
+}
+
+int recv_packet(int pt, struct bufio *bio)
+{
+    int packet = 0;
+    ok(bio_read(bio, &packet, 1));
+    switch (packet) {
+    case PACKET_WINSIZE: {
+        int row = 0, col = 0;
+        struct winsize ws;
+        ok(bio_read(bio, &row, 2));
+        ok(bio_read(bio, &col, 2));
+        ioctl(pt, TIOCGWINSZ, &ws);
+        ws.ws_row = row;
+        ws.ws_col = col;
+        ioctl(pt, TIOCSWINSZ, &ws);
+    } break;
+    case PACKET_UPDATE: {
+        int len = 0;
+        ok(bio_read(bio, &len, 2));
+        ok(read_update(pt, bio, len));
+    } break;
+    default: assert(0 && "unknown packet");
+    }
+
+    return 0;
+ close:
+    return -1;
+}
+
+void hoster_io_loop(struct bufio *bio)
+{
+    struct pollfd pfds[2] = {0};
+    int pt = open_pterm();
+
+    pfds[FD_MY_END].fd = pt;
+    pfds[FD_MY_END].events = POLLIN;
+
+    pfds[FD_THEIR_END].fd = sget_fd(bio->handler);
+    pfds[FD_THEIR_END].events = POLLIN;
+
+    for (;;) {
+        poll(pfds, ARRAY_LEN(pfds), -1);
+        if (pfds[FD_MY_END].revents) {
+            char buf[1024];
+            int n;
+            ok(n = read(pt, buf, sizeof(buf)));
+            ok(bio_send(bio, buf, n));
+        }
+        if (pfds[FD_THEIR_END].revents) {
+            ok(recv_packet(pt, bio));
+        }
+        ok(bio_flush(bio));
+    }
+ close:
+    close(pt);
+    wait(NULL);
+    return;
+}
+
 void guest_connection(struct bufio *bio)
 {
     ok(bio_send(bio, MAGIC, MAGIC_LEN));
     ok(bio_flush(bio));
     ok(hoster_perform_handshake(bio));
     ok(bio_flush(bio));
-    assert(0 && "not implemented");
+    hoster_io_loop(bio);
  close: return;
 }
 
@@ -479,15 +614,83 @@ void initiate_guest_connection(int fd)
     bio_close(&bio);
 }
 
+int resized = 0;
+struct winsize ws;
+
+void winch_sighandler(int sig)
+{
+    assert(sig == SIGWINCH);
+    ioctl(0, TIOCGWINSZ, &ws);
+    resized = 1;
+
+    signal(SIGWINCH, winch_sighandler);
+}
+
+void send_winsize_packet(struct bufio *bio)
+{
+    int packet = PACKET_WINSIZE;
+    ok(bio_send(bio, &packet, 1));
+    ok(bio_send(bio, &ws.ws_row, 2));
+    ok(bio_send(bio, &ws.ws_col, 2));
+    ok(bio_flush(bio));
+    resized = 0;
+ close: return;
+}
+
+void listener_io_loop(struct bufio *bio)
+{
+    struct pollfd pfds[2] = {0};
+    winch_sighandler(SIGWINCH);
+    signal(SIGWINCH, winch_sighandler);
+
+    pfds[FD_THEIR_END].fd = sget_fd(bio->handler);
+    pfds[FD_THEIR_END].events = POLLIN;
+
+    pfds[FD_MY_END].fd = 0;
+    pfds[FD_MY_END].events = POLLIN;
+
+    for (;;) {
+        if (resized) {
+            send_winsize_packet(bio);
+        }
+        poll(pfds, ARRAY_LEN(pfds), -1);
+        if (pfds[FD_MY_END].revents) {
+            char buf[1024];
+            int packet = PACKET_UPDATE;
+            int n;
+            ok(n = read(0, buf, sizeof(buf)));
+            ok(bio_send(bio, &packet, 1));
+            ok(bio_send(bio, &n, 2));
+            ok(bio_send(bio, buf, n));
+        }
+        if (pfds[FD_THEIR_END].revents) {
+            char buf[1024];
+            int n;
+            ok(n = bio_read_not_full(bio, buf, sizeof(buf)));
+            ok(write(1, buf, n));
+        }
+        ok(bio_flush(bio));
+    }
+
+ close: return;
+}
+
 void hoster_connection(struct bufio *bio)
 {
     struct listener_handshake_data data = {0};
+    struct termios old_tos = {0}, new_tos;
+    ioctl(0, TCGETS, &old_tos);
+    new_tos = old_tos;
+    cfmakeraw(&new_tos);
+    ioctl(0, TCSETS, &new_tos);
+
     ok(verify_hoster_hello(bio));
     ok(send_listener_handshake(bio, &data));
     ok(receive_and_verify_hoster_handshake(bio, &data));
-    assert(0 && "not implemented");
+    listener_io_loop(bio);
  close:
     EVP_PKEY_free(data.priv_key);
+    ioctl(0, TCSETS, &old_tos);
     return;
 }
 
