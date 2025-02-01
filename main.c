@@ -509,13 +509,16 @@ int open_pterm(void)
     name = ptsname(pt);
     pid = fork();
     if (pid == 0) {
-        int opt = 1;
+        int i;
         char *const argv[] = {NULL};
         int pts = open(name, O_RDWR);
-        fcntl(pts, FD_CLOEXEC, &opt);
         dup2(pts, 0);
         dup2(pts, 1);
         dup2(pts, 2);
+
+        for (i = 3; i < 1000; ++i) {
+            close(i);
+        }
         execvp("bash", argv);
     }
     return pt;
@@ -689,6 +692,8 @@ void hoster_connection(struct bufio *bio)
     ok(send_listener_handshake(bio, &data));
     ok(receive_and_verify_hoster_handshake(bio, &data));
     listener_io_loop(bio);
+    ioctl(0, TCSETS, &old_tos);
+    printf("\n\n *** Closed connection ***\n\n");
  close:
     EVP_PKEY_free(data.priv_key);
     ioctl(0, TCSETS, &old_tos);
