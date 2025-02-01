@@ -684,20 +684,19 @@ void hoster_connection(struct bufio *bio)
     struct listener_handshake_data data = {0};
     struct termios old_tos = {0}, new_tos;
     ioctl(0, TCGETS, &old_tos);
-    new_tos = old_tos;
-    cfmakeraw(&new_tos);
-    ioctl(0, TCSETS, &new_tos);
 
     ok(verify_hoster_hello(bio));
     ok(send_listener_handshake(bio, &data));
     ok(receive_and_verify_hoster_handshake(bio, &data));
+
+    new_tos = old_tos;
+    cfmakeraw(&new_tos);
+    ioctl(0, TCSETS, &new_tos);
     listener_io_loop(bio);
     ioctl(0, TCSETS, &old_tos);
     printf("\n\n *** Closed connection ***\n\n");
  close:
     EVP_PKEY_free(data.priv_key);
-    ioctl(0, TCSETS, &old_tos);
-    return;
 }
 
 void initiate_hoster_connection(int fd)
