@@ -99,6 +99,7 @@ struct mode parse_args(int argc, char **argv)
             fprintf(stderr, "ERROR: invalid address or name: %s\n", name);
             exit(1);
         }
+        mode.as.hoster.listener_addr.sin_family = AF_INET;
         mode.as.hoster.listener_addr.sin_port = htons(atoi(name_end + 1));
     }
     return mode;
