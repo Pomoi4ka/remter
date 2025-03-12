@@ -716,7 +716,6 @@ void listener(struct mode mode) {
     int opt = 1;
 
     struct sockaddr_in bind_addr;
-    ioctl(sock, TCP_NODELAY, &opt);
 
     if (sock < 0) {
         fprintf(stderr, "ERROR: could not create socket: %s\n", strerror(errno));
@@ -748,6 +747,7 @@ void listener(struct mode mode) {
             fprintf(stderr, "ERROR: could not accept: %s\n", strerror(errno));
             exit(1);
         }
+        ioctl(fd, TCP_NODELAY, &opt);
 
         initiate_hoster_connection(fd);
     }
