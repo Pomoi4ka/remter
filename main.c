@@ -23,6 +23,8 @@
 #include <openssl/rsa.h>
 #include <openssl/rand.h>
 
+#include <netinet/tcp.h>
+
 #define ARRAY_LEN(x) (sizeof(x)/sizeof(x[0]))
 
 enum mode_type {
@@ -714,6 +716,7 @@ void listener(struct mode mode) {
     int opt = 1;
 
     struct sockaddr_in bind_addr;
+    ioctl(sock, TCP_NODELAY, &opt);
 
     if (sock < 0) {
         fprintf(stderr, "ERROR: could not create socket: %s\n", strerror(errno));
@@ -751,7 +754,9 @@ void listener(struct mode mode) {
 }
 
 void hoster(struct mode mode) {
+    int opt = 1;
     int sock = socket(AF_INET, SOCK_STREAM, 0);
+    ioctl(sock, TCP_NODELAY, &opt);
     if (sock < 0) {
         fprintf(stderr, "ERROR: could not create socket: %s\n",
                 strerror(errno));
