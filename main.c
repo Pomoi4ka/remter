@@ -747,7 +747,7 @@ void listener(struct mode mode) {
             fprintf(stderr, "ERROR: could not accept: %s\n", strerror(errno));
             exit(1);
         }
-        ioctl(fd, TCP_NODELAY, &opt);
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
 
         initiate_hoster_connection(fd);
     }
@@ -756,7 +756,7 @@ void listener(struct mode mode) {
 void hoster(struct mode mode) {
     int opt = 1;
     int sock = socket(AF_INET, SOCK_STREAM, 0);
-    ioctl(sock, TCP_NODELAY, &opt);
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
     if (sock < 0) {
         fprintf(stderr, "ERROR: could not create socket: %s\n",
                 strerror(errno));
